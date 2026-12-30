@@ -16,9 +16,6 @@ nproc; free -m; df -h /
 sudo apt-get update -q
 sudo apt-get install -yq qemu-system-x86 qemu-utils cloud-image-utils
 curl -fsSL https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img -o "$BUILD/noble.img"
-# The runner is small: merge identical memory pages of the VMs.
-echo 1 | sudo tee /sys/kernel/mm/ksm/run >/dev/null
-echo 2000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan >/dev/null
 sudo ip link add br0 type bridge
 sudo ip addr add 192.168.1.1/24 dev br0
 sudo ip link set br0 up

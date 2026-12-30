@@ -4,7 +4,8 @@ set -uo pipefail
 # shellcheck source=.github/scripts/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-free -m; df -h /
+uptime; free -m; df -h /
+top -b -n 1 -o %CPU | head -n 15
 for node in "${NODES[@]}"; do
   echo "=================== $node"
   # shellcheck disable=SC2016 # variables expand inside the VM

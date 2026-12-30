@@ -154,4 +154,4 @@ fi
 log "Waiting for the node to become Ready"
 KUBECONFIG=/etc/kubernetes/kubelet.conf
 retry kubectl wait --for=condition=Ready "node/$(hostname)" --timeout=30s
-log "Xong"
+log "Done"
