@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TERRAFORM_VERSION: "1.17.3"
+
+jobs:
+  check:
+    name: Kiểm tra tĩnh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: cp terraform.tfvars.example terraform.tfvars
+      - run: terraform fmt -check -diff -recursive
+      - run: terraform init -input=false
+      - run: terraform validate
+      - run: terraform test
+      - run: shellcheck scripts/*.sh .github/scripts/*.sh
+
+  cluster:
+    name: Dựng cụm thật (2 control plane, 1 worker)
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: .github/scripts/render-seeds.sh k8s-cp-1 k8s-cp-2 k8s-worker-1
+      - run: .github/scripts/test-cluster.sh
+      - name: Log của các VM
+        if: failure()
+        run: .github/scripts/collect-logs.sh
