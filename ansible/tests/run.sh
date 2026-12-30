@@ -37,6 +37,7 @@ else:
 STUB
 cat >"$work/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
+[[ -n ${REMOTE:-} ]] || { echo "kubectl ran on the controller, not on a node" >&2; exit 1; }
 case "$*" in
   "get nodes"*) cat "$NODES" ;;
   *"member list"*) for i in 1 2 3; do echo "id$i, started, k8s-cp-$i, https://a, https://b, false"; done ;;
@@ -44,6 +45,12 @@ case "$*" in
   "delete node"*) echo "delete $3" >>"$LOG" ;;
 esac
 STUB
+# Fake ssh: runs the remote command here, marked as REMOTE. Ansible sends modules through stdin.
+cat >"$work/bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+REMOTE=1 exec bash -c "${*: -1}"
+STUB
+export ANSIBLE_PIPELINING=True
 # shellcheck disable=SC2016 # $LOG expands when the fake command runs
 printf '#!/usr/bin/env bash\necho upload-certs >>"$LOG"\n' >"$work/bin/kubeadm"
 chmod +x "$work"/bin/*
@@ -88,7 +95,7 @@ failures=0
 expect() {
   local name=$1 want=$2 want_log=$3 got=ok; shift 3
   : >"$LOG"
-  ansible-playbook "$here/../heal.yml" -e ansible_connection=local -e ansible_become=false \
+  ansible-playbook "$here/../heal.yml" -e ansible_become=false \
     -e ansible_python_interpreter="$(command -v python3)" -e terraform_dir="$work" \
     "$@" >"$work/out" 2>&1 || got=fail
   if [[ $got == "$want" && $(paste -sd'|' "$LOG") == "$want_log" ]]; then

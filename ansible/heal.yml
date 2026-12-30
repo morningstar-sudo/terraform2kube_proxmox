@@ -47,6 +47,8 @@
         name: "{{ item.key }}"
         groups: "{{ 'control_planes' if item.value.role == 'control-plane' else 'workers' }}"
         ansible_host: "{{ item.value.ip }}"
+        # Without this, delegated tasks inherit "connection: local" and run on this machine.
+        ansible_connection: ssh
         ansible_user: "{{ (terraform_output.stdout | from_json).vm_user.value }}"
         ansible_ssh_private_key_file: "{{ settings.key }}"
         # A rebuilt node has a new host key, so do not compare with the old one.
