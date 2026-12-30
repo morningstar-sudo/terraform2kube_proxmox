@@ -13,6 +13,10 @@ case $1 in
       jq -n --arg n "$node" --arg ip "${IP[$node]}" --arg role "$role" '{($n): {ip: $ip, role: $role}}'
     done | jq -s '{nodes: {value: add}, vm_user: {value: "ubuntu"}}'
     ;;
+  console)
+    # The same double encoding that terraform console prints for jsonencode().
+    jq -nc --arg key "$HOME/.ssh/id_ed25519" '{heal: true, minutes: 1, key: $key} | tojson'
+    ;;
   plan)
     for arg in "$@"; do
       if [[ $arg == -target=* ]]; then echo "${arg#-target=}"; fi

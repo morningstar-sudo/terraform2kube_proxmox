@@ -3,6 +3,7 @@
 #   ansible-playbook ansible/heal.yml                  check and rebuild
 #   ansible-playbook ansible/heal.yml -e heal=false    check only
 #
+# Settings (heal_enabled, heal_after_minutes, SSH key) come from terraform/terraform.tfvars.
 # The playbook fails (non-zero exit) when the cluster has a problem it will not fix itself.
 
 - name: Read the node list from Terraform
@@ -26,12 +27,28 @@
         fail_msg: No nodes found in the Terraform state. Run terraform apply first.
         quiet: true
 
+    # terraform console sees the current terraform.tfvars, so changes apply without terraform apply.
+    - name: Read the settings from terraform.tfvars
+      ansible.builtin.command:
+        argv: ["{{ terraform_bin }}", console]
+        chdir: "{{ terraform_dir }}"
+        stdin: >-
+          jsonencode({ heal = var.heal_enabled, minutes = var.heal_after_minutes,
+          key = trimsuffix(pathexpand(var.ssh_public_key_file), ".pub") })
+      register: terraform_settings
+      changed_when: false
+
+    - name: Parse the settings
+      ansible.builtin.set_fact:
+        settings: "{{ terraform_settings.stdout | from_json | from_json }}"
+
     - name: Build the inventory
       ansible.builtin.add_host:
         name: "{{ item.key }}"
         groups: "{{ 'control_planes' if item.value.role == 'control-plane' else 'workers' }}"
         ansible_host: "{{ item.value.ip }}"
         ansible_user: "{{ (terraform_output.stdout | from_json).vm_user.value }}"
+        ansible_ssh_private_key_file: "{{ settings.key }}"
         # A rebuilt node has a new host key, so do not compare with the old one.
         ansible_ssh_common_args: >-
           -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
@@ -65,8 +82,8 @@
   connection: local
   gather_facts: false
   vars:
-    heal: true
-    not_ready_minutes: 5
+    heal: "{{ settings.heal }}"
+    not_ready_minutes: "{{ settings.minutes }}"
     bootstrap_env: /etc/k8s-bootstrap.env
     terraform_dir: "{{ playbook_dir | dirname }}/terraform"
     terraform_bin: terraform
@@ -122,7 +139,7 @@
 
     - name: Fail when only checking is allowed
       ansible.builtin.fail:
-        msg: "Broken nodes: {{ broken | join(', ') }}. Repair is turned off (heal=false)."
+        msg: "Broken nodes: {{ broken | join(', ') }}. Repair is turned off."
       when: not (heal | bool)
 
     - name: Rebuild only when exactly one node has a problem

@@ -15,7 +15,7 @@ stub terraform 'case $1 in
   plan) [[ -z ${PLAN_FAILS:-} ]] ;;
   apply) echo apply >>"$LOG"; [[ -z ${APPLY_FAILS:-} ]] ;;
 esac'
-stub ansible-playbook 'echo "heal ${*:4}" >>"$LOG"; [[ -z ${HEAL_FAILS:-} ]]'
+stub ansible-playbook 'echo "heal ${*:2}" >>"$LOG"; [[ -z ${HEAL_FAILS:-} ]]'
 stub curl '[[ -n ${API_UP:-} && "$*" == *"$API_UP"* ]]'
 stub ssh 'echo fake-kubeconfig'
 

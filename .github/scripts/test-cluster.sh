@@ -76,7 +76,7 @@ heal_after_losing() {
   kill_vm "$lost"
   eventually 180 not_ready "$via" "$lost"
   sleep 65
-  ansible-playbook "$ROOT/ansible/heal.yml" -e not_ready_minutes=1 \
+  ansible-playbook "$ROOT/ansible/heal.yml" \
     -e terraform_bin="$ROOT/.github/scripts/fake-terraform.sh"
   on "$via" kubectl get nodes -o wide
   all_ready "$via"

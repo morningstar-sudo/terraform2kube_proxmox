@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'kill "$api_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 mkdir "$work/bin"
-export LOG="$work/log" NODES="$work/nodes.json" EXTRA_CHANGE=""
+export LOG="$work/log" NODES="$work/nodes.json" EXTRA_CHANGE="" HEAL_ENABLED=true
 export PATH="$work/bin:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False
 
 cat >"$work/bin/terraform" <<'STUB'
@@ -20,6 +20,9 @@ if args[0] == "output":
     nodes = {f"k8s-cp-{i}": {"ip": ip, "role": "control-plane"} for i in (1, 2, 3)}
     nodes |= {f"k8s-worker-{i}": {"ip": ip, "role": "worker"} for i in (1, 2)}
     print(json.dumps({"nodes": {"value": nodes}, "vm_user": {"value": "me"}}))
+elif args[0] == "console":
+    settings = {"heal": os.environ["HEAL_ENABLED"] == "true", "minutes": 5, "key": "/dev/null"}
+    print(json.dumps(json.dumps(settings)))
 elif args[0] == "plan":
     targets = [a[8:] for a in args if a.startswith("-target=")]
     log("plan " + " ".join(targets))
@@ -108,7 +111,8 @@ expect "worker down for 2 minutes: keep waiting" ok ""
 nodes k8s-worker-2=10
 expect "broken worker: rebuild exactly that node" ok \
   "plan ${vm}[\"k8s-worker-2\"] $seed.worker[\"k8s-worker-2\"]|delete k8s-worker-2|apply"
-expect "heal=false: only report" fail "" -e heal=false
+expect "-e heal=false: only report" fail "" -e heal=false
+HEAL_ENABLED=false expect "heal_enabled = false in terraform.tfvars: only report" fail ""
 EXTRA_CHANGE="${vm}[\"k8s-cp-1\"]" expect "plan touches another node: stop before deleting anything" fail \
   "plan ${vm}[\"k8s-worker-2\"] $seed.worker[\"k8s-worker-2\"]"
 nodes k8s-worker-2=missing

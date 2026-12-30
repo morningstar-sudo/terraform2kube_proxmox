@@ -91,3 +91,14 @@ variable "kubernetes_minor" {
 
 variable "calico_version" { type = string }
 variable "pod_cidr" { type = string }
+
+# Used by ansible/heal.yml, which reads the current values from terraform.tfvars.
+variable "heal_enabled" { type = bool }
+
+variable "heal_after_minutes" {
+  type = number
+  validation {
+    condition     = var.heal_after_minutes >= 1
+    error_message = "heal_after_minutes must be at least 1."
+  }
+}

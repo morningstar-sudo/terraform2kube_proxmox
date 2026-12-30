@@ -32,7 +32,7 @@ Assumption: this is a learning lab (inferred from the `learn` folder name).
 
 ## Rebuilding a node
 
-A node is rebuilt only when it is the only one with a problem, it has been down for at least 5 minutes, and the rest of the cluster is healthy. Terraform plans first, and the plan may only touch that node. For a control plane, the old etcd member is removed and the certificates are uploaded again before the new VM is created.
+A node is rebuilt only when it is the only one with a problem, it has been down for at least `heal_after_minutes` (5 by default), and the rest of the cluster is healthy. Terraform plans first, and the plan may only touch that node. For a control plane, the old etcd member is removed and the certificates are uploaded again before the new VM is created.
 
 ## What `init.sh` decides
 

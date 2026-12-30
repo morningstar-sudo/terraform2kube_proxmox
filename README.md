@@ -53,7 +53,12 @@ ansible-playbook ansible/heal.yml -e heal=false   # check only
 ansible-playbook ansible/heal.yml                 # check, and rebuild a broken node
 ```
 
-A node is broken when it has been `NotReady` for at least 5 minutes (`-e not_ready_minutes=...`) or is missing from the cluster. **Rebuilding deletes the VM and creates a new one, so data on that node's disk is lost.**
+Two settings in `terraform.tfvars` control this. Changes take effect immediately, without `terraform apply`:
+
+- `heal_enabled`: set it to `false` to only report problems.
+- `heal_after_minutes`: how long a node must be down before it is rebuilt.
+
+A node is broken when it has been `NotReady` for at least `heal_after_minutes` or is missing from the cluster. **Rebuilding deletes the VM and creates a new one, so data on that node's disk is lost.**
 
 The playbook fails without repairing anything when:
 
@@ -62,7 +67,7 @@ The playbook fails without repairing anything when:
 - a control plane is broken and fewer than 2 healthy ones remain;
 - the Terraform plan touches anything other than that node.
 
-**Pause any schedule before you shut a node down for maintenance**, or the node will be rebuilt.
+**Set `heal_enabled = false` before you shut a node down for maintenance**, or the node will be rebuilt.
 
 To check every 5 minutes, add this to `crontab -e` with your own path:
 

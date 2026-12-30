@@ -54,3 +54,7 @@ ssh_public_key_file = "~/.ssh/id_ed25519.pub"
 kubernetes_minor = "v1.37" # Calico 3.33 is tested with v1.35 to v1.37
 calico_version   = "v3.33.1"
 pod_cidr         = "10.244.0.0/16" # must not overlap your LAN
+
+# --- Automatic repair (ansible/heal.yml) ---
+heal_enabled       = true # false: only report. Set this before shutting a node down for maintenance.
+heal_after_minutes = 5    # how long a node must be down before it is rebuilt

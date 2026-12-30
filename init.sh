@@ -37,7 +37,7 @@ if [[ ! -f $public_key ]]; then
   ssh-keygen -q -t ed25519 -N '' -f "$private_key"
 fi
 
-heal() { ansible-playbook "$root/ansible/heal.yml" --private-key "$private_key" "$@"; }
+heal() { ansible-playbook "$root/ansible/heal.yml" "$@"; }
 
 # --- Does the cluster exist? --------------------------------------------------
 cd "$root/terraform"
