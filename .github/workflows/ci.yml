@@ -47,10 +47,14 @@ jobs:
           ansible/tests/run.sh
 
   cluster:
-    name: Build a real cluster and rebuild dead nodes
+    name: Real cluster (${{ matrix.scenario }})
     needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [network, lose-worker, lose-control-plane]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: hashicorp/setup-terraform@v4
@@ -61,7 +65,7 @@ jobs:
       - name: Free disk space for the VMs
         run: sudo rm -rf /usr/local/lib/android
       - run: .github/scripts/render-seeds.sh
-      - run: .github/scripts/test-cluster.sh
+      - run: .github/scripts/test-cluster.sh ${{ matrix.scenario }}
       - name: VM logs
         if: failure()
         run: .github/scripts/collect-logs.sh

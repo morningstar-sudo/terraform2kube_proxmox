@@ -104,6 +104,6 @@ This setup is meant for a lab on a private network. The join token never expires
 GitHub Actions runs on every push:
 
 - **Quick checks:** `terraform fmt`, `validate`, `terraform test`, `shellcheck`, `ansible-lint`, and tests of what `init.sh` and `heal.yml` decide in each situation.
-- **Real cluster:** 3 control planes and 1 worker on Ubuntu 24.04 VMs, using the exact cloud-init that Terraform generates. It checks the pod network, DNS and virtual IP failover, then cuts the power of the worker and of cp-1 and lets `heal.yml` rebuild them.
+- **Real cluster:** 3 control planes and 1 worker on Ubuntu 24.04 VMs, using the exact cloud-init that Terraform generates. Three jobs run in parallel, each on its own cluster: pod network, DNS and virtual IP failover; cutting the power of the worker; cutting the power of cp-1. In the last two, `heal.yml` must rebuild the node.
 
 CI has no Proxmox server, so it does **not** cover cloning the template or applying the seed through the Proxmox API.

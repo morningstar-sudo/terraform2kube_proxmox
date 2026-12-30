@@ -50,9 +50,22 @@ kill_vm() {
 
 # The Proxmox provider also reads result.json to decide whether cloud-init succeeded.
 wait_bootstrapped() {
-  local errors
-  eventually 240 on "$1" true
-  eventually 1500 on "$1" test -f /run/cloud-init/result.json
+  local errors line last="" deadline=$((SECONDS + 1500))
+  echo "$1: waiting for SSH"
+  eventually 240 on "$1" true 2>/dev/null
+  # Print each step of bootstrap.sh as it happens, so a long wait does not look stuck.
+  until on "$1" test -f /run/cloud-init/result.json; do
+    line=$(on "$1" "sudo grep -F '[k8s-bootstrap]' /var/log/cloud-init-output.log | tail -n 1" || true)
+    if [[ -n $line && $line != "$last" ]]; then
+      echo "$1: ${line#*] }"
+      last=$line
+    fi
+    if ((SECONDS > deadline)); then
+      echo "Timed out: cloud-init on $1"
+      return 1
+    fi
+    sleep 5
+  done
   errors=$(on "$1" cat /run/cloud-init/result.json | jq -c '.v1.errors')
   echo "$1: cloud-init errors = $errors"
   [[ $errors == "[]" ]]
