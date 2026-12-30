@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Thay cho terraform khi CI chạy heal.yml: cùng giao diện lệnh, nhưng tạo lại VM QEMU
+# thay vì VM trên Proxmox.
+set -euo pipefail
+# shellcheck source=.github/scripts/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+case $1 in
+  output)
+    for node in "${NODES[@]}"; do
+      role=worker
+      if [[ $node == *-cp-* ]]; then role=control-plane; fi
+      jq -n --arg n "$node" --arg ip "${IP[$node]}" --arg role "$role" '{($n): {ip: $ip, role: $role}}'
+    done | jq -s '{nodes: {value: add}, vm_user: {value: "ubuntu"}}'
+    ;;
+  plan)
+    for arg in "$@"; do
+      if [[ $arg == -target=* ]]; then echo "${arg#-target=}"; fi
+    done >"$BUILD/plan"
+    ;;
+  show)
+    jq -R '{address: ., change: {actions: ["delete", "create"]}}' "$BUILD/plan" | jq -s '{resource_changes: .}'
+    ;;
+  apply)
+    node=$(sed -n 's/^proxmox_virtual_environment_vm\.node\["\(.*\)"\]$/\1/p' "$BUILD/plan")
+    kill_vm "$node"
+    create_vm "$node"
+    wait_bootstrapped "$node"
+    ;;
+esac

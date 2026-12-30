@@ -1,6 +1,11 @@
 output "nodes" {
-  description = "IP của từng node"
-  value       = { for name, node in local.nodes : name => node.ip }
+  description = "IP và vai trò của từng node"
+  value       = { for name, node in local.nodes : name => { ip = node.ip, role = node.role } }
+}
+
+output "vm_user" {
+  description = "User SSH trong VM"
+  value       = var.vm_user
 }
 
 output "api_server" {

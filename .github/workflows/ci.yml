@@ -17,10 +17,11 @@ concurrency:
 
 env:
   TERRAFORM_VERSION: "1.17.3"
+  ANSIBLE_CORE_VERSION: "2.20.*"
 
 jobs:
   check:
-    name: Kiểm tra tĩnh
+    name: Kiểm tra nhanh
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -29,25 +30,34 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-      - run: cp terraform.tfvars.example terraform.tfvars
-      - run: terraform fmt -check -diff -recursive
-      - run: terraform init -input=false
-      - run: terraform validate
-      - run: terraform test
-      - run: shellcheck scripts/*.sh .github/scripts/*.sh
+      - run: shellcheck -x terraform/scripts/*.sh ansible/tests/*.sh .github/scripts/*.sh
+      - name: Terraform
+        working-directory: terraform
+        run: |
+          cp terraform.tfvars.example terraform.tfvars
+          terraform fmt -check -diff -recursive
+          terraform init -input=false
+          terraform validate
+          terraform test
+      - name: Ansible
+        run: |
+          pip install -q --break-system-packages "ansible-core==$ANSIBLE_CORE_VERSION" ansible-lint
+          ansible-lint --offline ansible/heal.yml ansible/rebuild-node.yml
+          ansible/tests/run.sh
 
   cluster:
-    name: Dựng cụm thật (2 control plane, 1 worker)
+    name: Dựng cụm thật và thử tự dựng lại node
     needs: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-      - run: .github/scripts/render-seeds.sh k8s-cp-1 k8s-cp-2 k8s-worker-1
+      - run: pip install -q --break-system-packages "ansible-core==$ANSIBLE_CORE_VERSION"
+      - run: .github/scripts/render-seeds.sh
       - run: .github/scripts/test-cluster.sh
       - name: Log của các VM
         if: failure()

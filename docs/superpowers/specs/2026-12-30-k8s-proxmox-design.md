@@ -39,12 +39,17 @@ Giả định: đây là cụm lab để học (suy ra từ tên thư mục `lea
 ## Cấu trúc file
 
 ```
-versions.tf  main.tf  variables.tf  outputs.tf
-scripts/bootstrap.sh           cài k8s, rẽ nhánh theo vai trò; cloud-init nằm trong main.tf
-terraform.tfvars               file duy nhất cần chỉnh
-.gitignore                     chặn tfvars, state, kubeconfig
-README.md
+terraform\/                    main.tf (gồm cloud-init), variables.tf, outputs.tf, tests\/
+  terraform.tfvars            file duy nhất cần chỉnh, không commit
+  scripts\/bootstrap.sh        cài k8s trong VM, rẽ nhánh theo vai trò
+ansible\/heal.yml              kiểm tra node, dựng lại đúng node hỏng
+ansible\/rebuild-node.yml      các bước dựng lại một node
+.github\/                      CI: kiểm tra nhanh, dựng cụm thật bằng QEMU
 ```
+
+## Tự dựng lại node
+
+Chỉ dựng lại khi đúng một node hỏng từ 5 phút trở lên và phần còn lại của cụm khỏe. Terraform lập plan trước; plan chỉ được đụng tới node đó. Với control plane: gỡ thành viên etcd cũ và đưa lại chứng chỉ trước khi tạo VM mới.
 
 ## Cấu hình mặc định
 
@@ -76,5 +81,5 @@ README.md
 
 ## Kiểm tra
 
-- Trong WSL: `terraform fmt`, `validate`, `terraform test` với provider giả lập, `shellcheck`, `cloud-init schema`.
+- GitHub Actions: kiểm tra tĩnh, test quyết định của `heal.yml`, và dựng cụm thật bằng QEMU rồi phá node.
 - Người dùng chạy trên Proxmox thật: cài ISO, `terraform apply`, rồi `kubectl get nodes` phải thấy mọi node `Ready`.

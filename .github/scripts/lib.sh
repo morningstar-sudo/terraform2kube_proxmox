@@ -1,0 +1,59 @@
+# shellcheck shell=bash
+# Hàm dùng chung: VM QEMU đóng vai Proxmox. IP lấy theo terraform.tfvars.example.
+# shellcheck disable=SC2034 # các biến được dùng ở script nạp file này
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+BUILD="$ROOT/build"
+VIP=192.168.1.50
+NODES=(k8s-cp-1 k8s-cp-2 k8s-cp-3 k8s-worker-1)
+declare -A IP=([k8s-cp-1]=192.168.1.51 [k8s-cp-2]=192.168.1.52 [k8s-cp-3]=192.168.1.53 [k8s-worker-1]=192.168.1.61)
+declare -A RAM=([k8s-cp-1]=2048 [k8s-cp-2]=2048 [k8s-cp-3]=2048 [k8s-worker-1]=1536)
+declare -A TAP=([k8s-cp-1]=tap1 [k8s-cp-2]=tap2 [k8s-cp-3]=tap3 [k8s-worker-1]=tap4)
+
+on() { # on <node> <lệnh>...
+  local ip=${IP[$1]}; shift
+  ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    -o ConnectTimeout=5 "ubuntu@$ip" "$@"
+}
+
+# Chạy lệnh lặp lại cho tới khi đạt hoặc hết giờ: eventually <giây> <lệnh>...
+eventually() {
+  local deadline=$((SECONDS + $1)); shift
+  until "$@"; do
+    if ((SECONDS > deadline)); then
+      echo "Hết giờ: $*"
+      return 1
+    fi
+    sleep 5
+  done
+}
+
+# Tạo VM mới tinh từ image và seed do Terraform sinh ra. Đĩa cũ (nếu có) bị ghi đè.
+create_vm() {
+  local node=$1 dir="$BUILD/$1" tap=${TAP[$1]}
+  cloud-localds --network-config="$dir/network-config" "$dir/seed.iso" "$dir/user-data" "$dir/meta-data"
+  qemu-img create -q -f qcow2 -b "$BUILD/noble.img" -F qcow2 "$dir/disk.qcow2" 30G
+  ip link show "$tap" &>/dev/null || sudo ip tuntap add "$tap" mode tap
+  sudo ip link set "$tap" master br0 up
+  sudo qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m "${RAM[$node]}" -display none -daemonize \
+    -pidfile "$dir/qemu.pid" -serial "file:$dir/console.log" \
+    -drive "file=$dir/disk.qcow2,if=virtio,cache=unsafe" -cdrom "$dir/seed.iso" \
+    -netdev "tap,id=n0,ifname=$tap,script=no,downscript=no" \
+    -device "virtio-net-pci,netdev=n0,mac=52:54:00:00:00:0${tap#tap}"
+}
+
+# Rút điện VM. Gọi lại lần nữa cũng không sao.
+kill_vm() {
+  sudo pkill -9 -F "$BUILD/$1/qemu.pid" qemu-system || true
+  while sudo pgrep -F "$BUILD/$1/qemu.pid" qemu-system >/dev/null; do sleep 1; done
+}
+
+# Provider Proxmox cũng đọc result.json để biết cloud-init thành công hay không.
+wait_bootstrapped() {
+  local errors
+  eventually 240 on "$1" true
+  eventually 1500 on "$1" test -f /run/cloud-init/result.json
+  errors=$(on "$1" cat /run/cloud-init/result.json | jq -c '.v1.errors')
+  echo "$1: lỗi cloud-init = $errors"
+  [[ $errors == "[]" ]]
+}

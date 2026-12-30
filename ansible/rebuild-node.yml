@@ -1,0 +1,88 @@
+# Được heal.yml gọi. Biến: node, is_control_plane, admin, vm_address, seed_address.
+
+- name: Dựng lại {{ node }}
+  vars:
+    plan_file: heal.tfplan
+  block:
+    # Lập plan trước khi đụng vào cụm: Terraform lỗi hoặc đang bị khóa thì dừng tại đây.
+    - name: Lập plan chỉ cho {{ node }}
+      ansible.builtin.command:
+        argv:
+          - "{{ terraform_bin }}"
+          - plan
+          - -input=false
+          - -out={{ plan_file }}
+          - -replace={{ vm_address }}
+          - -target={{ vm_address }}
+          - -target={{ seed_address }}
+        chdir: "{{ terraform_dir }}"
+      changed_when: false
+
+    - name: Đọc plan
+      ansible.builtin.command:
+        argv: ["{{ terraform_bin }}", show, -json, "{{ plan_file }}"]
+        chdir: "{{ terraform_dir }}"
+      register: plan_json
+      changed_when: false
+      no_log: true # plan chứa join token
+
+    - name: Dừng nếu plan đụng tới thứ khác ngoài {{ node }}
+      ansible.builtin.assert:
+        that: touched | difference([vm_address, seed_address]) | length == 0
+        fail_msg: "Plan còn thay đổi: {{ touched | join(', ') }}. Hãy tự chạy terraform plan để xem."
+        quiet: true
+      vars:
+        touched: >-
+          {{ (plan_json.stdout | from_json).resource_changes | default([])
+             | rejectattr('change.actions', 'equalto', ['no-op']) | map(attribute='address') | list }}
+
+    - name: Gỡ thành viên etcd cũ và chuẩn bị chứng chỉ
+      when: is_control_plane | bool
+      delegate_to: "{{ admin }}"
+      vars:
+        etcdctl: >-
+          kubectl -n kube-system exec etcd-{{ admin }} -- etcdctl
+          --cacert /etc/kubernetes/pki/etcd/ca.crt
+          --cert /etc/kubernetes/pki/etcd/server.crt
+          --key /etc/kubernetes/pki/etcd/server.key
+      block:
+        - name: Liệt kê thành viên etcd
+          ansible.builtin.command: "{{ etcdctl }} member list"
+          register: etcd_members
+          changed_when: false
+
+        - name: Gỡ khỏi etcd node {{ node }}
+          ansible.builtin.command: "{{ etcdctl }} member remove {{ item.split(', ')[0] }}"
+          loop: "{{ etcd_members.stdout_lines | select('search', ', ' ~ node ~ ', ') | list }}"
+          changed_when: true
+
+        # Bản chứng chỉ trong cụm tự xóa sau 2 giờ, nên phải đưa lên lại.
+        - name: Đưa chứng chỉ control plane lên cụm
+          ansible.builtin.shell: >-
+            . {{ bootstrap_env }} &&
+            kubeadm init phase upload-certs --upload-certs --certificate-key "$CERT_KEY"
+          become: true
+          changed_when: true
+          no_log: true # in ra khóa chứng chỉ
+
+    - name: Xóa khỏi Kubernetes node {{ node }}
+      ansible.builtin.command: kubectl delete node {{ node }} --ignore-not-found
+      delegate_to: "{{ admin }}"
+      changed_when: true
+
+    - name: Tạo lại VM và chờ node vào cụm (có thể mất 10 đến 20 phút)
+      ansible.builtin.command:
+        argv: ["{{ terraform_bin }}", apply, -input=false, "{{ plan_file }}"]
+        chdir: "{{ terraform_dir }}"
+      changed_when: true
+
+    - name: Chờ Ready node {{ node }}
+      ansible.builtin.command: kubectl wait --for=condition=Ready node/{{ node }} --timeout=300s
+      delegate_to: "{{ admin }}"
+      changed_when: false
+  always:
+    - name: Xóa file plan
+      ansible.builtin.file:
+        path: "{{ terraform_dir }}/{{ plan_file }}"
+        state: absent
+      changed_when: false

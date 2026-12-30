@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Ghi cloud-init của từng node ra build/<node>/, đúng nội dung Terraform sẽ nạp vào Proxmox.
-# Cách dùng: render-seeds.sh <node>...
 set -euo pipefail
+# shellcheck source=.github/scripts/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+cd "$ROOT/terraform"
 
 [[ -f ~/.ssh/id_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
 cp terraform.tfvars.example terraform.tfvars
@@ -15,8 +17,8 @@ terraform apply -auto-approve -input=false \
 
 render() { echo "base64encode(nonsensitive($1))" | terraform console | tr -d '"' | base64 -d; }
 
-for node in "$@"; do
-  dir="build/$node"
+for node in "${NODES[@]}"; do
+  dir="$BUILD/$node"
   mkdir -p "$dir"
   render "local.user_data[\"$node\"]" >"$dir/user-data"
   render "local.network_config[\"$node\"]" >"$dir/network-config"
