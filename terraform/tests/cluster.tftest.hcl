@@ -1,4 +1,4 @@
-# Chạy: terraform test. Provider Proxmox được giả lập nên không cần máy chủ thật.
+# Run with: terraform test. The Proxmox provider is mocked, so no server is needed.
 mock_provider "proxmox" {}
 
 variables {
@@ -20,7 +20,7 @@ run "ha_3_control_planes_5_workers" {
       length(proxmox_cloudinit_bootstrap.control_plane) == 3 &&
       length(proxmox_cloudinit_bootstrap.worker) == 5
     )
-    error_message = "Phải có 3 control plane và 5 worker."
+    error_message = "Expected 3 control planes and 5 workers."
   }
 
   assert {
@@ -28,21 +28,21 @@ run "ha_3_control_planes_5_workers" {
       proxmox_virtual_environment_vm.node["k8s-cp-3"].vm_id == 8003 &&
       proxmox_virtual_environment_vm.node["k8s-worker-5"].vm_id == 8015
     )
-    error_message = "VM ID không theo thứ tự mong đợi."
+    error_message = "VM IDs are not in the expected order."
   }
 
   assert {
     condition     = length(random_id.certificate_key.hex) == 64
-    error_message = "certificate key của kubeadm phải dài 32 byte."
+    error_message = "The kubeadm certificate key must be 32 bytes long."
   }
 
   assert {
     condition     = !strcontains(nonsensitive(local.user_data["k8s-worker-1"]), random_id.certificate_key.hex)
-    error_message = "Worker không được nhận khóa chứng chỉ của control plane."
+    error_message = "Workers must not receive the control plane certificate key."
   }
 }
 
-# Seed của node đang chạy không đổi được, nên thêm node không được làm seed cũ thay đổi.
+# The seed of a running node cannot change, so adding nodes must not alter existing seeds.
 run "adding_nodes_keeps_existing_seeds" {
   variables {
     control_plane_ips = ["192.168.1.51", "192.168.1.52", "192.168.1.53", "192.168.1.54", "192.168.1.55"]
@@ -55,7 +55,7 @@ run "adding_nodes_keeps_existing_seeds" {
         for ip in ["192.168.1.54", "192.168.1.55", "192.168.1.66"] : !strcontains(nonsensitive(local.user_data[name]), ip)
       ])
     ])
-    error_message = "Seed của node cũ không được chứa IP của node mới."
+    error_message = "Seeds of existing nodes must not contain the IPs of new nodes."
   }
 }
 

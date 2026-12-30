@@ -1,11 +1,11 @@
-# Kiểm tra các node; nếu có đúng một node hỏng thì dựng lại node đó bằng Terraform.
+# Checks the nodes; if exactly one is broken, rebuilds that node with Terraform.
 #
-#   ansible-playbook ansible/heal.yml                  kiểm tra và tự dựng lại
-#   ansible-playbook ansible/heal.yml -e heal=false    chỉ kiểm tra
+#   ansible-playbook ansible/heal.yml                  check and rebuild
+#   ansible-playbook ansible/heal.yml -e heal=false    check only
 #
-# Playbook báo lỗi (exit khác 0) khi cụm có vấn đề mà nó không tự sửa.
+# The playbook fails (non-zero exit) when the cluster has a problem it will not fix itself.
 
-- name: Đọc danh sách node từ Terraform
+- name: Read the node list from Terraform
   hosts: localhost
   connection: local
   gather_facts: false
@@ -13,26 +13,26 @@
     terraform_dir: "{{ playbook_dir | dirname }}/terraform"
     terraform_bin: terraform
   tasks:
-    - name: Đọc output của Terraform
+    - name: Read the Terraform outputs
       ansible.builtin.command:
         argv: ["{{ terraform_bin }}", output, -json]
         chdir: "{{ terraform_dir }}"
       register: terraform_output
       changed_when: false
 
-    - name: Dừng nếu cụm chưa được dựng
+    - name: Stop if the cluster has not been built
       ansible.builtin.assert:
         that: "'nodes' in (terraform_output.stdout | from_json)"
-        fail_msg: Không thấy node nào trong Terraform state. Hãy chạy terraform apply trước.
+        fail_msg: No nodes found in the Terraform state. Run terraform apply first.
         quiet: true
 
-    - name: Tạo inventory
+    - name: Build the inventory
       ansible.builtin.add_host:
         name: "{{ item.key }}"
         groups: "{{ 'control_planes' if item.value.role == 'control-plane' else 'workers' }}"
         ansible_host: "{{ item.value.ip }}"
         ansible_user: "{{ (terraform_output.stdout | from_json).vm_user.value }}"
-        # Node dựng lại có host key mới, nên không so với key cũ.
+        # A rebuilt node has a new host key, so do not compare with the old one.
         ansible_ssh_common_args: >-
           -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
           -o LogLevel=ERROR -o ConnectTimeout=10
@@ -41,12 +41,12 @@
         label: "{{ item.key }}"
       changed_when: false
 
-- name: Hỏi trạng thái từ từng control plane
+- name: Ask every control plane for the cluster status
   hosts: control_planes
   gather_facts: false
   ignore_unreachable: true
   tasks:
-    - name: Kiểm tra API server trên chính node này
+    - name: Check the API server on this node
       ansible.builtin.uri:
         url: https://127.0.0.1:6443/readyz
         validate_certs: false
@@ -54,13 +54,13 @@
       register: local_api
       failed_when: false
 
-    - name: Lấy trạng thái các node
+    - name: Get the status of all nodes
       ansible.builtin.command: kubectl get nodes -o json --request-timeout=10s
       register: node_query
       changed_when: false
       failed_when: false
 
-- name: Đánh giá và dựng lại
+- name: Evaluate and rebuild
   hosts: localhost
   connection: local
   gather_facts: false
@@ -71,7 +71,7 @@
     terraform_dir: "{{ playbook_dir | dirname }}/terraform"
     terraform_bin: terraform
   tasks:
-    - name: Chọn các control plane trả lời được
+    - name: Select the control planes that answered
       ansible.builtin.set_fact:
         api_hosts: "{{ api_hosts | default([]) + [item] }}"
       loop: "{{ groups['control_planes'] }}"
@@ -79,13 +79,13 @@
         - hostvars[item].local_api.status | default(0) == 200
         - hostvars[item].node_query.rc | default(1) == 0
 
-    - name: Dừng nếu không hỏi được API server
+    - name: Stop if no API server can be reached
       ansible.builtin.assert:
         that: api_hosts | default([]) | length > 0
-        fail_msg: Không control plane nào trả lời. Có thể do mạng hoặc máy Proxmox. Không tự sửa.
+        fail_msg: No control plane answered. The network or the Proxmox host may be down. Not repairing.
         quiet: true
 
-    - name: Phân loại node
+    - name: Classify the nodes
       ansible.builtin.set_fact:
         node_state: "{{ node_state | default({}) | combine({item: state}) }}"
       vars:
@@ -99,7 +99,7 @@
           {{ ((now(utc=true).replace(tzinfo=none)
                - (ready.lastTransitionTime | to_datetime('%Y-%m-%dT%H:%M:%SZ'))).total_seconds() / 60) | int
              if found else 0 }}
-        # broken: cần dựng lại. waiting: vừa mất, chờ thêm vì có thể chỉ là khởi động lại.
+        # broken: needs a rebuild. waiting: just went down, may only be rebooting.
         state: >-
           {{ 'broken' if not found
              else 'ready' if ready.status == 'True'
@@ -107,40 +107,40 @@
              else 'waiting' }}
       loop: "{{ groups['control_planes'] + groups['workers'] | default([]) }}"
 
-    - name: Trạng thái cụm
+    - name: Cluster status
       ansible.builtin.debug:
         var: node_state
 
-    - name: Tổng hợp
+    - name: Summarize
       ansible.builtin.set_fact:
         broken: "{{ node_state | dict2items | selectattr('value', 'equalto', 'broken') | map(attribute='key') | list }}"
         not_ready: "{{ node_state | dict2items | rejectattr('value', 'equalto', 'ready') | map(attribute='key') | list }}"
 
-    - name: Kết thúc khi không có gì cần dựng lại
+    - name: Finish when nothing needs a rebuild
       ansible.builtin.meta: end_play
       when: broken | length == 0
 
-    - name: Báo lỗi nếu chỉ được phép kiểm tra
+    - name: Fail when only checking is allowed
       ansible.builtin.fail:
-        msg: "Node hỏng: {{ broken | join(', ') }}. Đang tắt tự sửa (heal=false)."
+        msg: "Broken nodes: {{ broken | join(', ') }}. Repair is turned off (heal=false)."
       when: not (heal | bool)
 
-    - name: Chỉ dựng lại khi đúng một node có vấn đề
+    - name: Rebuild only when exactly one node has a problem
       ansible.builtin.assert:
         that: not_ready | length == 1
         fail_msg: >-
-          Nhiều node cùng có vấn đề ({{ not_ready | join(', ') }}). Thường là do mạng, storage
-          hoặc máy Proxmox, nên không tự dựng lại.
+          Several nodes have problems ({{ not_ready | join(', ') }}). The cause is usually the network,
+          storage or the Proxmox host, so nothing is rebuilt.
         quiet: true
 
-    - name: Cần ít nhất 2 control plane còn khỏe để thay một control plane
+    - name: Require 2 healthy control planes before replacing one
       ansible.builtin.assert:
         that: api_hosts | difference(broken) | length >= 2
-        fail_msg: Không đủ control plane khỏe để giữ dữ liệu etcd. Không tự dựng lại.
+        fail_msg: Not enough healthy control planes to keep the etcd data safe. Not rebuilding.
         quiet: true
       when: broken[0] in groups['control_planes']
 
-    - name: Dựng lại node
+    - name: Rebuild the node
       ansible.builtin.include_tasks: rebuild-node.yml
       vars:
         node: "{{ broken[0] }}"

@@ -1,100 +1,104 @@
-# Cụm Kubernetes trên Proxmox
+# Kubernetes cluster on Proxmox
 
 [![CI](https://github.com/morningstar-sudo/terraform2kube_proxmox/actions/workflows/ci.yml/badge.svg)](https://github.com/morningstar-sudo/terraform2kube_proxmox/actions/workflows/ci.yml)
 
-- **`terraform/`** clone template Ubuntu 24.04 thành 3 control plane và 5 worker (chỉnh được). Mỗi VM tự cài containerd, kubeadm và tham gia cụm ở lần khởi động đầu tiên. Mạng pod dùng Calico.
-- **`ansible/`** kiểm tra trạng thái các node. Node nào hỏng thì dựng lại đúng node đó.
+- **`init.sh`** does everything: it builds a cluster if there is none, otherwise it checks the cluster and rebuilds a dead node.
+- **`terraform/`** clones an Ubuntu 24.04 template into 3 control planes and 5 workers (configurable). Each VM installs containerd and kubeadm and joins the cluster on first boot. The pod network is Calico.
+- **`ansible/`** checks the nodes. If one is broken, it rebuilds exactly that node.
 
-API server dùng một IP ảo (`control_plane_vip`) do `keepalived` quản lý. Khi một control plane chết, IP này tự chuyển sang node khác. Với 3 control plane, cụm chịu được mất 1.
+The API server uses a virtual IP (`control_plane_vip`) managed by `keepalived`. When a control plane dies, the IP moves to another one. With 3 control planes, the cluster survives losing 1.
 
-Mọi VM nằm trên cùng một máy Proxmox (`proxmox_node`), nên máy đó hỏng thì cả cụm dừng.
+All VMs run on one Proxmox host (`proxmox_node`), so the whole cluster goes down with that host.
 
-## Cần có trước
+## Requirements
 
-1. **Template Ubuntu 24.04** trên Proxmox:
-   - Đã cài `qemu-guest-agent`.
-   - Đã chạy `cloud-init clean --logs --machine-id` và chưa khởi động lại sau đó.
-   - Đã gỡ ISO cài đặt, không có ổ cloud-init của Proxmox, và cổng `ide0` trống.
-   - Dùng layout `direct` (không LVM), để đĩa tự giãn theo `disk_gb`.
-2. **API token** của Proxmox: xem [hướng dẫn của provider](https://registry.terraform.io/providers/bpg/proxmox/latest/docs#api-token-authentication).
-3. **Storage** ở `iso_storage` cho phép loại nội dung "ISO image".
-4. **Trên máy chạy lệnh (WSL hoặc Linux):** Terraform 1.9 trở lên, Ansible (`sudo apt install ansible-core`) và một SSH key (`ssh-keygen -t ed25519`).
-5. Các IP trong `terraform.tfvars`, kể cả IP ảo, còn trống và VM ra được Internet.
-6. **Tài nguyên** cho cấu hình mặc định: 16 vCPU, 32 GB RAM, 240 GB đĩa.
+1. **An Ubuntu 24.04 template** on Proxmox that:
+   - has `qemu-guest-agent` installed;
+   - ran `cloud-init clean --logs --machine-id` and was not booted afterwards;
+   - has the installer ISO removed, no Proxmox cloud-init drive, and a free `ide0` slot;
+   - uses the `direct` storage layout (not LVM), so the disk grows to `disk_gb`.
+2. **A Proxmox API token**: see the [provider documentation](https://registry.terraform.io/providers/bpg/proxmox/latest/docs#api-token-authentication).
+3. **A datastore** (`iso_storage`) that allows "ISO image" content.
+4. **On the machine that runs the commands (WSL or Linux):** Terraform 1.9 or later, plus `sudo apt install ansible-core jq curl`.
+5. Unused IPs for every node and for the virtual IP, and Internet access from the VMs.
+6. **Resources** for the default configuration: 16 vCPUs, 32 GB of RAM and 240 GB of disk.
 
-## Dựng cụm
+## Usage
 
-**Chỉ cần chỉnh một file: `terraform/terraform.tfvars`.**
-
-```bash
-cd terraform
-cp terraform.tfvars.example terraform.tfvars   # rồi chỉnh terraform.tfvars
-terraform init
-terraform apply
-```
-
-`apply` chỉ kết thúc khi mọi node đã `Ready`. Sau đó chạy các lệnh nó in ra:
+**`terraform/terraform.tfvars` is the only file to edit.**
 
 ```bash
-terraform output -raw check_cluster    # lệnh xem trạng thái node
-terraform output -raw get_kubeconfig   # lệnh lấy kubeconfig về máy
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars   # then edit terraform.tfvars
+./init.sh
 ```
 
-## Theo dõi và tự dựng lại node
+`init.sh` asks Proxmox whether the cluster VMs exist, then picks one of these:
 
-Chạy ở thư mục gốc của repo:
+| Situation | Action |
+|---|---|
+| No VM exists | Build a cluster, check it, and save `kubeconfig` in the repository root |
+| The cluster exists | Run `heal.yml`: check the nodes and rebuild a dead one |
+| An API server answers on the chosen IPs, but the Terraform state does not know it | Stop instead of building over it |
+
+The script does not ask for confirmation. It creates an SSH key if there is none, but it does not install Terraform or Ansible.
+
+To run the steps yourself, use `terraform init` and `terraform apply` in `terraform/`.
+
+## Checking and rebuilding nodes
+
+`init.sh` already does this. To run it on its own, from the repository root:
 
 ```bash
-ansible-playbook ansible/heal.yml -e heal=false   # chỉ kiểm tra
-ansible-playbook ansible/heal.yml                 # kiểm tra và dựng lại node hỏng
+ansible-playbook ansible/heal.yml -e heal=false   # check only
+ansible-playbook ansible/heal.yml                 # check, and rebuild a broken node
 ```
 
-Node được coi là hỏng khi `NotReady` từ 5 phút trở lên (`-e not_ready_minutes=...`) hoặc không còn trong cụm. **Dựng lại nghĩa là xóa VM và tạo VM mới, nên dữ liệu nằm trên đĩa của node đó sẽ mất.**
+A node is broken when it has been `NotReady` for at least 5 minutes (`-e not_ready_minutes=...`) or is missing from the cluster. **Rebuilding deletes the VM and creates a new one, so data on that node's disk is lost.**
 
-Playbook không tự sửa mà báo lỗi khi:
+The playbook fails without repairing anything when:
 
-- Có từ 2 node trở lên cùng gặp vấn đề. Thường là do mạng, storage hoặc máy Proxmox.
-- Không control plane nào trả lời.
-- Một control plane hỏng nhưng còn dưới 2 control plane khỏe.
-- Plan của Terraform đụng tới thứ khác ngoài node đó.
+- two or more nodes have problems, which usually points to the network, storage or the Proxmox host;
+- no control plane answers;
+- a control plane is broken and fewer than 2 healthy ones remain;
+- the Terraform plan touches anything other than that node.
 
-**Trước khi tự tắt một node để bảo trì, hãy tạm dừng lịch chạy**, nếu không node đó sẽ bị dựng lại.
+**Pause any schedule before you shut a node down for maintenance**, or the node will be rebuilt.
 
-Để chạy mỗi 5 phút, thêm vào `crontab -e`, sửa lại đường dẫn:
+To check every 5 minutes, add this to `crontab -e` with your own path:
 
 ```
-*/5 * * * * cd /duong/dan/repo && flock -n /tmp/heal.lock ansible-playbook ansible/heal.yml >> $HOME/heal.log 2>&1
+*/5 * * * * cd /path/to/repo && flock -n /tmp/heal.lock ansible-playbook ansible/heal.yml >> $HOME/heal.log 2>&1
 ```
 
-Máy chạy lịch phải luôn bật, nằm ngoài cụm, có Terraform state và SSH key. WSL tự tắt khi không dùng nên không hợp để chạy lịch lâu dài.
+Schedule `heal.yml`, not `init.sh`: after a deliberate `terraform destroy`, `init.sh` would build the cluster again. The machine that runs the schedule must stay on, sit outside the cluster, and have the Terraform state and the SSH key. WSL shuts down when idle, so it is a poor choice for this.
 
-## Khi dựng cụm bị lỗi
+## When a build fails
 
-Xem log trong VM: `sudo less /var/log/cloud-init-output.log`
+Read the log inside the VM: `sudo less /var/log/cloud-init-output.log`
 
-Nếu lỗi ngay lần dựng đầu tiên, cách nhanh nhất là `terraform destroy` rồi `terraform apply`. Nếu cụm đang chạy và chỉ một node lỗi, dùng `heal.yml` ở trên.
+If the very first build fails, the quickest fix is `terraform destroy` followed by `./init.sh`. If the cluster is running and only one node failed, run `./init.sh` again.
 
-## Thay đổi cụm
+## Changing the cluster
 
-Chạy trong `terraform/`:
+Run these in `terraform/`:
 
-- **Thêm worker:** thêm IP vào cuối `worker_ips` rồi `terraform apply`.
-- **Bớt worker:** chạy `kubectl drain` và `kubectl delete node` cho worker cuối, bỏ IP cuối danh sách rồi `terraform apply`.
-- **Thêm control plane** (3 lên 5): chạy lệnh dưới đây trên một control plane, thêm 2 IP vào cuối `control_plane_ips` rồi `terraform apply` trong vòng 2 giờ.
+- **Add workers:** append IPs to `worker_ips`, then run `terraform apply`.
+- **Remove a worker:** run `kubectl drain` and `kubectl delete node` for the last worker, drop the last IP from the list, then run `terraform apply`.
+- **Add control planes** (3 to 5): run the command below on a control plane, append 2 IPs to `control_plane_ips`, then run `terraform apply` within 2 hours.
   ```bash
   sudo bash -c '. /etc/k8s-bootstrap.env; kubeadm init phase upload-certs --upload-certs --certificate-key $CERT_KEY'
   ```
-- **Đổi IP, IP ảo, user, SSH key hoặc phiên bản:** phải `terraform destroy` rồi `terraform apply`. Cụm cũ mất hết dữ liệu.
+- **Change IPs, the virtual IP, the user, the SSH key or versions:** run `terraform destroy`, then `./init.sh`. All data in the old cluster is lost.
 
-## Bảo mật
+## Security
 
-Cấu hình này dành cho lab trong mạng riêng. Join token không hết hạn. Token và khóa chứng chỉ nằm trong `terraform.tfstate` và trong từng VM. Worker không xác minh CA khi join. Ansible không kiểm tra host key, vì node dựng lại có key mới.
+This setup is meant for a lab on a private network. The join token never expires. The token and the certificate key are stored in `terraform.tfstate` and on the VMs. Nodes join without verifying the CA. Ansible does not check host keys, because a rebuilt node has a new one.
 
-## Kiểm tra tự động
+## Continuous integration
 
-GitHub Actions chạy mỗi khi push:
+GitHub Actions runs on every push:
 
-- **Kiểm tra nhanh:** `terraform fmt`, `validate`, `terraform test`, `shellcheck`, `ansible-lint` và các tình huống `heal.yml` được phép hoặc không được phép dựng lại node.
-- **Dựng cụm thật:** 3 control plane và 1 worker trong VM Ubuntu 24.04, dùng đúng cloud-init mà Terraform sinh ra. Sau đó kiểm tra mạng pod, DNS, chuyển IP ảo, rồi rút điện một worker và cp-1 để `heal.yml` dựng lại.
+- **Quick checks:** `terraform fmt`, `validate`, `terraform test`, `shellcheck`, `ansible-lint`, and tests of what `init.sh` and `heal.yml` decide in each situation.
+- **Real cluster:** 3 control planes and 1 worker on Ubuntu 24.04 VMs, using the exact cloud-init that Terraform generates. It checks the pod network, DNS and virtual IP failover, then cuts the power of the worker and of cp-1 and lets `heal.yml` rebuild them.
 
-CI không có máy chủ Proxmox nên **không** kiểm tra được bước clone template và nạp seed qua API của Proxmox.
+CI has no Proxmox server, so it does **not** cover cloning the template or applying the seed through the Proxmox API.

@@ -1,85 +1,88 @@
-# Cụm Kubernetes trên Proxmox bằng Terraform
+# Kubernetes cluster on Proxmox with Terraform
 
-Ngày: 2026-12-30. Trạng thái: đã duyệt.
+Date: 2026-12-30. Status: approved, then extended on the same day with HA, Ansible, CI and `init.sh`.
 
-## Mục đích
+## Purpose
 
-Chạy `terraform apply` là có một cụm Kubernetes thuần (kubeadm) trên Proxmox. Mọi thứ trong VM tự cài khi khởi động lần đầu.
+Run `./init.sh` to get a plain Kubernetes cluster (kubeadm) on Proxmox, or to repair the one that is already there.
 
-Giả định: đây là cụm lab để học (suy ra từ tên thư mục `learn`).
+Assumption: this is a learning lab (inferred from the `learn` folder name).
 
-**Không gồm:** ingress, storage, monitoring, nâng cấp cụm.
+**Out of scope:** ingress, storage, monitoring dashboards, cluster upgrades, building the VM template.
 
-## Các cách đã cân nhắc
+## Approaches considered
 
-| Quyết định | Đã chọn | Đã loại |
+| Decision | Chosen | Rejected |
 |---|---|---|
-| Cài k8s | Terraform + cloud-init tự cài (người dùng chọn) | Script bash qua SSH; Ansible |
-| Tạo VM Ubuntu | ISO autoinstall → 1 template → clone (người dùng chọn) | Mỗi node một ISO: sửa gì cũng phải tạo và upload lại |
-| Hệ điều hành | Ubuntu 24.04 (người dùng chọn) | |
-| Control plane | 3 node HA (người dùng chọn), IP ảo bằng `keepalived` | kube-vip: vướng quyền `admin.conf` khi `kubeadm init` |
-| Nạp cloud-init | `proxmox_cloudinit_bootstrap`: qua API, chờ cloud-init xong và báo lỗi | Snippet: cần SSH vào Proxmox, không chờ kết quả |
+| Installing k8s | Terraform plus cloud-init, unattended (user's choice) | Bash over SSH; Ansible |
+| Creating Ubuntu VMs | Autoinstall ISO → one template → clones (user's choice) | One ISO per node: every change means rebuilding and uploading ISOs |
+| Operating system | Ubuntu 24.04 (user's choice) | |
+| Control plane | 3-node HA (user's choice), virtual IP managed by `keepalived` | kube-vip: runs into `admin.conf` permissions during `kubeadm init` |
+| Applying cloud-init | `proxmox_cloudinit_bootstrap`: uses the API, waits for cloud-init, reports errors | Snippets: need SSH to Proxmox and do not wait for the result |
+| Repairing nodes | Ansible detects, Terraform rebuilds (user's choice) | |
 
-## Luồng chạy
+## How a cluster is built
 
-**Làm một lần: tạo template**
-1. Tạo ISO 24.04 bằng autoinstall generator (người dùng tự làm, ngoài phạm vi code).
-2. Tạo VM, boot ISO. VM cài xong tự tắt.
-3. Gỡ ISO khỏi ổ CD và chuyển VM thành template. Không bật VM trước bước này, vì cloud-init sẽ chạy mất lần đầu.
+1. Terraform clones the template into 3 control planes and 5 workers, powered off.
+2. Each node gets its own cloud-init seed and is started.
+3. Every node disables swap, sets kernel options, and installs containerd (systemd cgroups), kubeadm, kubelet and kubectl.
+4. cp-1 takes the virtual IP, runs `kubeadm init` and installs Calico. If the virtual IP already has an API server, it joins instead.
+5. cp-2 and cp-3 join in turn; each waits for the previous one.
+6. Workers start after all control planes are done and join through the virtual IP.
 
-**Mỗi lần dựng cụm: `terraform apply`**
-1. Clone template thành 3 control plane và 5 worker, chưa bật máy.
-2. Nạp seed cloud-init riêng cho từng node rồi bật máy.
-3. Mọi node: tắt swap, bật `overlay`, `br_netfilter` và `ip_forward`, cài containerd (cgroup systemd) cùng kubeadm, kubelet, kubectl.
-4. cp-1: giữ IP ảo, `kubeadm init`, cài Calico. Nếu IP ảo đã có API server thì join thay vì init.
-5. cp-2, cp-3: lần lượt join, mỗi node chờ node đứng trước.
-6. Worker: khởi động sau khi mọi control plane xong, rồi `kubeadm join` qua IP ảo.
-7. Terraform in ra lệnh `scp` để lấy kubeconfig.
+## Rebuilding a node
 
-## Cấu trúc file
+A node is rebuilt only when it is the only one with a problem, it has been down for at least 5 minutes, and the rest of the cluster is healthy. Terraform plans first, and the plan may only touch that node. For a control plane, the old etcd member is removed and the certificates are uploaded again before the new VM is created.
+
+## What `init.sh` decides
+
+It asks Proxmox through `terraform plan`:
+
+- Every VM would be created: there is no cluster, so build one. Stop if an API server already answers on the chosen IPs.
+- Any VM already exists: run `ansible/heal.yml`. Never run a full `terraform apply`.
+
+## Layout
 
 ```
-terraform\/                    main.tf (gồm cloud-init), variables.tf, outputs.tf, tests\/
-  terraform.tfvars            file duy nhất cần chỉnh, không commit
-  scripts\/bootstrap.sh        cài k8s trong VM, rẽ nhánh theo vai trò
-ansible\/heal.yml              kiểm tra node, dựng lại đúng node hỏng
-ansible\/rebuild-node.yml      các bước dựng lại một node
-.github\/                      CI: kiểm tra nhanh, dựng cụm thật bằng QEMU
+init.sh                       entry point
+terraform/                    main.tf (includes cloud-init), variables.tf, outputs.tf, tests/
+  terraform.tfvars            the only file to edit, never committed
+  scripts/bootstrap.sh        installs k8s inside the VM, depending on the role
+ansible/heal.yml              checks the nodes and rebuilds the broken one
+ansible/rebuild-node.yml      the steps to rebuild one node
+tests/                        tests for init.sh
+.github/                      CI: quick checks, and a real cluster on QEMU
 ```
 
-## Tự dựng lại node
+## Defaults
 
-Chỉ dựng lại khi đúng một node hỏng từ 5 phút trở lên và phần còn lại của cụm khỏe. Terraform lập plan trước; plan chỉ được đụng tới node đó. Với control plane: gỡ thành viên etcd cũ và đưa lại chứng chỉ trước khi tạo VM mới.
-
-## Cấu hình mặc định
-
-| Mục | Giá trị |
+| Item | Value |
 |---|---|
-| Node | 3 control plane và 5 worker, mỗi máy 2 vCPU, 4 GB RAM, đĩa 30 GB |
-| Mạng | IP tĩnh khai báo trong `terraform.tfvars`, bridge `vmbr0` |
-| Kubernetes | 1.37, repo `pkgs.k8s.io`, giữ phiên bản bằng `apt-mark hold` |
+| Nodes | 3 control planes and 5 workers, each with 2 vCPUs, 4 GB of RAM and a 30 GB disk |
+| Network | static IPs from `terraform.tfvars`, bridge `vmbr0` |
+| Kubernetes | 1.37 from `pkgs.k8s.io`, pinned with `apt-mark hold` |
 | Calico | v3.33.1 |
-| Pod CIDR | `10.244.0.0/16`, tránh trùng LAN `192.168.x.x` |
-| containerd | gói của Ubuntu 24.04 (2.2) |
+| Pod CIDR | `10.244.0.0/16`, to avoid clashing with `192.168.x.x` LANs |
+| containerd | the Ubuntu 24.04 package (2.2) |
 | Provider | `bpg/proxmox` 0.127 |
 
-## Ràng buộc
+## Constraints
 
-- Template dùng layout `direct`, không dùng LVM, để đĩa tự giãn khi clone lớn hơn template.
-- Template phải có `qemu-guest-agent`, và đã xóa cấu hình cloud-init, netplan của trình cài đặt cùng machine-id.
-- Storage nhận seed phải cho phép loại nội dung `iso`.
-- VM cần ra được Internet.
-- Đổi cấu hình cloud-init sau khi dựng thì phải thay VM. Cách thay control plane nằm trong README.
-- Mọi VM nằm trên một máy Proxmox, nên HA không bảo vệ khi máy đó hỏng.
+- The template uses the `direct` layout, not LVM, so the disk grows when a clone is larger than the template.
+- The template has `qemu-guest-agent`, and `cloud-init clean` was run at the end of its installation.
+- The datastore that receives the seeds must allow `iso` content.
+- VMs need Internet access.
+- Changing cloud-init after a build means replacing the VM.
+- All VMs run on one Proxmox host, so HA does not protect against losing that host.
 
-## Quyết định của người viết, cần xem lại
+## Decisions made by the author
 
-- **Kubernetes 1.37 thay vì 1.38:** Calico 3.33 chỉ công bố test với 1.35 đến 1.37.
-- **Join token không hết hạn:** để sau này tăng số worker chỉ cần `terraform apply`.
-- **Worker join không xác minh CA:** tránh phải lưu private key của CA trong state.
-- Token nằm trong Terraform state và trong từng VM. Hai điểm trên chấp nhận được với lab trong mạng riêng, không dùng cho production.
+- **Kubernetes 1.37 instead of 1.38:** Calico 3.33 is only tested with 1.35 to 1.37.
+- **The join token never expires:** so workers can be added later with `terraform apply`.
+- **Nodes join without verifying the CA:** this avoids keeping the CA private key in the Terraform state.
+- The token and certificate key are stored in the Terraform state and on the VMs. This is acceptable for a lab on a private network, not for production.
 
-## Kiểm tra
+## Verification
 
-- GitHub Actions: kiểm tra tĩnh, test quyết định của `heal.yml`, và dựng cụm thật bằng QEMU rồi phá node.
-- Người dùng chạy trên Proxmox thật: cài ISO, `terraform apply`, rồi `kubectl get nodes` phải thấy mọi node `Ready`.
+- GitHub Actions: static checks, tests of the decisions made by `init.sh` and `heal.yml`, and a real cluster on QEMU in which nodes are killed and rebuilt.
+- The user, on a real Proxmox host: run `./init.sh`, then `kubectl get nodes` must show every node as `Ready`.

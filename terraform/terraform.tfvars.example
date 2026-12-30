@@ -1,39 +1,39 @@
-# Mẫu cấu hình. Chạy: cp terraform.tfvars.example terraform.tfvars, rồi chỉnh terraform.tfvars.
+# Sample configuration. Run: cp terraform.tfvars.example terraform.tfvars, then edit terraform.tfvars.
 
 # --- Proxmox ---
 proxmox_endpoint  = "https://192.168.1.10:8006/"
-proxmox_api_token = "terraform@pve!provider=THAY-BANG-SECRET"
-proxmox_insecure  = true  # true nếu Proxmox dùng chứng chỉ tự ký
-proxmox_node      = "pve" # tên node hiện trong giao diện Proxmox
+proxmox_api_token = "terraform@pve!provider=REPLACE-WITH-SECRET"
+proxmox_insecure  = true  # true if Proxmox uses a self-signed certificate
+proxmox_node      = "pve" # node name shown in the Proxmox web interface
 
-# --- Template và storage ---
-template_vm_id = 9000        # VM ID của template Ubuntu 24.04
-disk_interface = "scsi0"     # phải trùng với cổng đĩa hệ điều hành của template
-vm_storage     = "local-lvm" # nơi đặt đĩa VM
-iso_storage    = "local"     # nơi đặt ISO cloud-init tạm, phải cho phép loại "ISO image"
+# --- Template and storage ---
+template_vm_id = 9000        # VM ID of the Ubuntu 24.04 template
+disk_interface = "scsi0"     # must match the template's system disk slot
+vm_storage     = "local-lvm" # where VM disks are stored
+iso_storage    = "local"     # where the temporary cloud-init ISO goes; must allow "ISO image" content
 
-# --- Mạng ---
+# --- Network ---
 bridge         = "vmbr0"
-vlan_id        = null # ví dụ 20 nếu dùng VLAN
+vlan_id        = null # for example 20 if you use a VLAN
 gateway        = "192.168.1.1"
 network_prefix = 24
 dns_servers    = ["1.1.1.1", "8.8.8.8"]
 
-# --- Các node ---
+# --- Nodes ---
 cluster_name = "k8s"
 vm_id_start  = 8000 # control plane = 8001, 8002, ...; worker = 8011, 8012, ...
 
-# IP ảo của API server, còn trống trong LAN. Tự chuyển sang node khác khi một control plane chết.
+# Virtual IP of the API server; must be unused on your LAN. Moves to another node when a control plane dies.
 control_plane_vip = "192.168.1.50"
 
-# Số control plane phải lẻ: 1, 3, 5 hoặc 7.
+# The number of control planes must be odd: 1, 3, 5 or 7.
 control_plane_ips = [
   "192.168.1.51",
   "192.168.1.52",
   "192.168.1.53",
 ]
 
-# Thêm node: thêm IP vào CUỐI danh sách. Bớt node: bỏ từ CUỐI.
+# To add nodes, append IPs to the END of the list. To remove nodes, drop them from the END.
 worker_ips = [
   "192.168.1.61",
   "192.168.1.62",
@@ -42,15 +42,15 @@ worker_ips = [
   "192.168.1.65",
 ]
 
-# Cấu hình của MỖI node. disk_gb phải lớn hơn hoặc bằng đĩa của template.
+# Size of EACH node. disk_gb must be at least the size of the template disk.
 control_plane_size = { cores = 2, memory_mb = 4096, disk_gb = 30 }
 worker_size        = { cores = 2, memory_mb = 4096, disk_gb = 30 }
 
-# --- Đăng nhập VM ---
+# --- VM login ---
 vm_user             = "ubuntu"
 ssh_public_key_file = "~/.ssh/id_ed25519.pub"
 
 # --- Kubernetes ---
-kubernetes_minor = "v1.37" # Calico 3.33 được test với v1.35 đến v1.37
+kubernetes_minor = "v1.37" # Calico 3.33 is tested with v1.35 to v1.37
 calico_version   = "v3.33.1"
-pod_cidr         = "10.244.0.0/16" # không được trùng với mạng LAN
+pod_cidr         = "10.244.0.0/16" # must not overlap your LAN

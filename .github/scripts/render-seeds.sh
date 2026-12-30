@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ghi cloud-init của từng node ra build/<node>/, đúng nội dung Terraform sẽ nạp vào Proxmox.
+# Writes the cloud-init of each node to build/<node>/, exactly as Terraform would send it to Proxmox.
 set -euo pipefail
 # shellcheck source=.github/scripts/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -9,7 +9,7 @@ cd "$ROOT/terraform"
 cp terraform.tfvars.example terraform.tfvars
 
 terraform init -input=false
-# Chỉ tạo token và khóa. Không đụng tới Proxmox.
+# Creates only the token and the key. Does not contact Proxmox.
 terraform apply -auto-approve -input=false \
   -target=random_password.token_id \
   -target=random_password.token_secret \

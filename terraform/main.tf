@@ -5,9 +5,9 @@ locals {
       ip    = ip
       vm_id = var.vm_id_start + i + 1
       size  = var.control_plane_size
-      # Priority VRRP: cp-1 giữ VIP trước, rồi tới cp-2, cp-3...
+      # VRRP priority: cp-1 holds the VIP first, then cp-2, cp-3...
       priority = 100 - i
-      # Các control plane join lần lượt, mỗi node chờ node đứng trước.
+      # Control planes join one at a time; each waits for the previous one.
       previous_ip = i == 0 ? "" : var.control_plane_ips[i - 1]
     }
   }
@@ -25,11 +25,11 @@ locals {
 
   nodes = merge(local.control_planes, local.workers)
 
-  # Bỏ CR phòng khi file bị đổi sang CRLF trên Windows: bash sẽ lỗi.
+  # Strip CR in case the file was converted to CRLF on Windows: bash would fail.
   bootstrap_script = replace(file("${path.module}/scripts/bootstrap.sh"), "\r\n", "\n")
 
-  # Không đưa danh sách hay số lượng node vào đây: seed của node đã chạy
-  # không đổi được, nên làm vậy sẽ không thêm node về sau được.
+  # Never put the node list or node count in here: the seed of a running node
+  # cannot change, so doing that would make it impossible to add nodes later.
   user_data = {
     for name, node in local.nodes : name => "#cloud-config\n${yamlencode({
       manage_etc_hosts = true
@@ -65,7 +65,7 @@ locals {
           content     = local.bootstrap_script
         },
       ]
-      # Chỉ để một lệnh: cloud-init lấy mã thoát của lệnh cuối cùng.
+      # Keep a single command: cloud-init only sees the exit code of the last one.
       runcmd = [["/usr/local/sbin/k8s-bootstrap.sh"]]
     })}"
   }
@@ -75,7 +75,7 @@ locals {
       version = 2
       ethernets = {
         lan = {
-          match       = { name = "en*" } # mỗi VM chỉ có một card mạng
+          match       = { name = "en*" } # each VM has a single network card
           addresses   = ["${node.ip}/${var.network_prefix}"]
           routes      = [{ to = "default", via = var.gateway }]
           nameservers = { addresses = var.dns_servers }
@@ -85,7 +85,7 @@ locals {
   }
 }
 
-# Join token của kubeadm có dạng [a-z0-9]{6}.[a-z0-9]{16}
+# kubeadm join tokens look like [a-z0-9]{6}.[a-z0-9]{16}
 resource "random_password" "token_id" {
   length  = 6
   upper   = false
@@ -98,7 +98,7 @@ resource "random_password" "token_secret" {
   special = false
 }
 
-# Khóa mã hóa chứng chỉ khi chuyển giữa các control plane (32 byte, hex).
+# Encrypts certificates while they are copied between control planes (32 bytes, hex).
 resource "random_id" "certificate_key" {
   byte_length = 32
 }
@@ -111,7 +111,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   vm_id     = each.value.vm_id
   tags      = ["k8s", "terraform"]
 
-  # proxmox_cloudinit_bootstrap sẽ tự bật VM sau khi gắn seed.
+  # proxmox_cloudinit_bootstrap starts the VM after attaching the seed.
   started         = false
   on_boot         = true
   stop_on_destroy = true
@@ -119,7 +119,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   clone {
     vm_id   = var.template_vm_id
     full    = true
-    retries = 5 # nhiều bản clone cùng lúc có thể tranh lock của template
+    retries = 5 # parallel clones may compete for the template lock
   }
 
   cpu {
@@ -138,7 +138,7 @@ resource "proxmox_virtual_environment_vm" "node" {
     discard      = "on"
   }
 
-  # Ổ CD trống để gắn seed.
+  # Empty CD drive for the seed.
   cdrom {
     interface = "ide0"
     file_id   = "none"
@@ -160,7 +160,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   }
 }
 
-# Nạp cloud-init, bật VM và chờ cài xong. Lỗi trong bootstrap.sh làm apply thất bại.
+# Applies cloud-init, starts the VM and waits. A failure in bootstrap.sh fails the apply.
 resource "proxmox_cloudinit_bootstrap" "control_plane" {
   for_each = local.control_planes
 
@@ -171,7 +171,7 @@ resource "proxmox_cloudinit_bootstrap" "control_plane" {
   network_config = local.network_config[each.key]
 
   lifecycle {
-    # VM bị thay thì nạp lại seed cho VM mới.
+    # When the VM is replaced, seed the new one.
     replace_triggered_by = [proxmox_virtual_environment_vm.node[each.key].id]
   }
 }
@@ -179,8 +179,8 @@ resource "proxmox_cloudinit_bootstrap" "control_plane" {
 resource "proxmox_cloudinit_bootstrap" "worker" {
   for_each = local.workers
 
-  # Worker chỉ khởi động khi mọi control plane đã xong. Nếu chạy chung, worker
-  # chờ API server có thể chiếm hết 10 slot song song của Terraform.
+  # Workers start only after every control plane is done. Otherwise workers waiting
+  # for the API server could take all 10 of Terraform's parallel slots.
   depends_on = [proxmox_cloudinit_bootstrap.control_plane]
 
   vm_id          = proxmox_virtual_environment_vm.node[each.key].vm_id

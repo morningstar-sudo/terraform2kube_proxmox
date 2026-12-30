@@ -1,4 +1,4 @@
-# Chỉ khai báo kiểu dữ liệu. Giá trị nằm hết trong terraform.tfvars.
+# Types only. All values live in terraform.tfvars.
 
 variable "proxmox_endpoint" { type = string }
 
@@ -23,7 +23,7 @@ variable "network_prefix" {
   type = number
   validation {
     condition     = var.network_prefix >= 1 && var.network_prefix <= 32
-    error_message = "network_prefix là số bit của subnet, ví dụ 24."
+    error_message = "network_prefix is the subnet size in bits, for example 24."
   }
 }
 
@@ -34,11 +34,11 @@ variable "control_plane_vip" {
   type = string
   validation {
     condition     = can(cidrhost("${var.control_plane_vip}/32", 0))
-    error_message = "control_plane_vip phải là một IPv4, không kèm /24."
+    error_message = "control_plane_vip must be an IPv4 address without /24."
   }
   validation {
     condition     = !contains(concat(var.control_plane_ips, var.worker_ips), var.control_plane_vip)
-    error_message = "control_plane_vip phải là IP riêng, không trùng IP của node nào."
+    error_message = "control_plane_vip must be a separate IP that no node uses."
   }
 }
 
@@ -46,11 +46,11 @@ variable "control_plane_ips" {
   type = list(string)
   validation {
     condition     = contains([1, 3, 5, 7], length(var.control_plane_ips))
-    error_message = "Số control plane phải là 1, 3, 5 hoặc 7: etcd cần số lẻ để giữ quorum."
+    error_message = "Use 1, 3, 5 or 7 control planes: etcd needs an odd number to keep quorum."
   }
   validation {
     condition     = alltrue([for ip in var.control_plane_ips : can(cidrhost("${ip}/32", 0))])
-    error_message = "control_plane_ips phải là danh sách IPv4, không kèm /24."
+    error_message = "control_plane_ips must be a list of IPv4 addresses without /24."
   }
 }
 
@@ -58,11 +58,11 @@ variable "worker_ips" {
   type = list(string)
   validation {
     condition     = alltrue([for ip in var.worker_ips : can(cidrhost("${ip}/32", 0))])
-    error_message = "worker_ips phải là danh sách IPv4, không kèm /24."
+    error_message = "worker_ips must be a list of IPv4 addresses without /24."
   }
   validation {
     condition     = length(distinct(concat(var.control_plane_ips, var.worker_ips))) == length(concat(var.control_plane_ips, var.worker_ips))
-    error_message = "IP của các node không được trùng nhau."
+    error_message = "Node IPs must be unique."
   }
 }
 
@@ -70,7 +70,7 @@ variable "control_plane_size" {
   type = object({ cores = number, memory_mb = number, disk_gb = number })
   validation {
     condition     = var.control_plane_size.cores >= 2 && var.control_plane_size.memory_mb >= 2048
-    error_message = "kubeadm yêu cầu control plane có ít nhất 2 vCPU và 2048 MB RAM."
+    error_message = "kubeadm requires at least 2 vCPUs and 2048 MB of RAM on control planes."
   }
 }
 
@@ -85,7 +85,7 @@ variable "kubernetes_minor" {
   type = string
   validation {
     condition     = can(regex("^v1\\.[0-9]+$", var.kubernetes_minor))
-    error_message = "kubernetes_minor có dạng v1.37, không kèm số patch."
+    error_message = "kubernetes_minor looks like v1.37, without the patch number."
   }
 }
 

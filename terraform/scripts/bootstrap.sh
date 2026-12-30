@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chạy một lần trong VM, ở lần khởi động đầu tiên, do cloud-init gọi.
+# Runs once inside the VM, on first boot, started by cloud-init.
 # Log: /var/log/cloud-init-output.log
 set -euo pipefail
 
@@ -10,12 +10,12 @@ export KUBECONFIG=/etc/kubernetes/admin.conf
 
 log() { echo "[k8s-bootstrap] $*"; }
 
-# Mạng hoặc apt có thể chưa sẵn sàng ngay khi máy vừa bật.
+# The network or apt may not be ready right after boot.
 retry() {
   local i
   for i in {1..20}; do
     "$@" && return 0
-    log "Lần $i thất bại: $*"
+    log "Attempt $i failed: $*"
     sleep 10
   done
   return 1
@@ -25,18 +25,18 @@ api_ready() { curl -skf -m 5 -o /dev/null "https://$1:6443/readyz"; }
 
 wait_api() {
   local deadline=$((SECONDS + 1500))
-  log "Chờ API server tại $1"
+  log "Waiting for the API server at $1"
   until api_ready "$1"; do
     if ((SECONDS > deadline)); then
-      log "Hết thời gian chờ $1"
+      log "Timed out waiting for $1"
       return 1
     fi
     sleep 5
   done
 }
 
-# Giữ VIP trên một control plane khỏe. Node có API server hỏng bị trừ 50 điểm
-# thay vì bỏ hẳn, để cp-1 vẫn nhận được VIP trước khi có API server.
+# Keeps the VIP on a healthy control plane. A node with a broken API server loses
+# 50 points instead of dropping out, so cp-1 can take the VIP before it has an API server.
 start_keepalived() {
   local interface
   interface=$(ip -4 route show default | awk '{print $5; exit}')
@@ -71,7 +71,7 @@ CONF
   systemctl restart keepalived
 }
 
-log "Chuẩn bị kernel và tắt swap"
+log "Preparing the kernel and disabling swap"
 swapoff -a
 sed -i -E '/^[^#].*\sswap\s/s/^/#/' /etc/fstab
 printf 'overlay\nbr_netfilter\n' >/etc/modules-load.d/k8s.conf
@@ -84,7 +84,7 @@ net.ipv4.ip_forward                 = 1
 CONF
 sysctl --system >/dev/null
 
-log "Cài containerd và kubeadm $KUBERNETES_MINOR"
+log "Installing containerd and kubeadm $KUBERNETES_MINOR"
 repo="https://pkgs.k8s.io/core:/stable:/$KUBERNETES_MINOR/deb"
 install -d -m 0755 /etc/apt/keyrings
 retry curl -fsSL "$repo/Release.key" -o /etc/apt/keyrings/kubernetes.asc
@@ -97,7 +97,7 @@ apt-mark hold kubelet kubeadm kubectl
 mkdir -p /etc/containerd
 containerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml
 grep -q 'SystemdCgroup = true' /etc/containerd/config.toml
-# Cố định IP của node, nếu không kubelet có thể chọn nhầm VIP.
+# Pin the node IP, otherwise kubelet may pick the VIP.
 echo "KUBELET_EXTRA_ARGS=--node-ip=$NODE_IP" >/etc/default/kubelet
 systemctl enable containerd kubelet
 systemctl restart containerd
@@ -112,9 +112,9 @@ else
   version=$(kubeadm version -o short)
   retry kubeadm config images pull --kubernetes-version "$version"
 
-  # Nếu VIP đã có API server thì cụm đang chạy: cp-1 bị thay phải join lại, không init cụm mới.
+  # If the VIP already has an API server the cluster is running: a replaced cp-1 must join it, not create a new one.
   if [[ -z $PREVIOUS_CP_IP ]] && ! api_ready "$VIP"; then
-    log "Khởi tạo cụm"
+    log "Creating the cluster"
     start_keepalived
     retry bash -c "ip -4 addr | grep -qF ' $VIP/'"
     kubeadm init \
@@ -127,16 +127,16 @@ else
       --upload-certs \
       --certificate-key "$CERT_KEY"
 
-    log "Cài Calico $CALICO_VERSION"
+    log "Installing Calico $CALICO_VERSION"
     retry kubectl apply --server-side -f \
       "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml"
-    # Lấy IP từ Kubernetes, nếu không Calico có thể chọn nhầm VIP.
+    # Take the IP from Kubernetes, otherwise Calico may pick the VIP.
     retry kubectl -n kube-system set env daemonset/calico-node \
       IP_AUTODETECTION_METHOD=kubernetes-internal-ip
   else
     wait_api "$VIP"
     if [[ -n $PREVIOUS_CP_IP ]]; then wait_api "$PREVIOUS_CP_IP"; fi
-    log "Tham gia cụm với vai trò control plane"
+    log "Joining the cluster as a control plane"
     kubeadm join "$VIP:6443" \
       --token "$JOIN_TOKEN" \
       --discovery-token-unsafe-skip-ca-verification \
@@ -151,7 +151,7 @@ else
   install -m 0600 -o "$VM_USER" -g "$VM_USER" "$KUBECONFIG" "$home/.kube/config"
 fi
 
-log "Chờ node Ready"
+log "Waiting for the node to become Ready"
 KUBECONFIG=/etc/kubernetes/kubelet.conf
 retry kubectl wait --for=condition=Ready "node/$(hostname)" --timeout=30s
 log "Xong"

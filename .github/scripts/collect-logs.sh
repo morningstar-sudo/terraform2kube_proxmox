@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# In log của các VM khi CI thất bại, che token và khóa.
+# Prints the VM logs when CI fails, with tokens and keys masked.
 set -uo pipefail
 # shellcheck source=.github/scripts/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 free -m; df -h /
 for node in "${NODES[@]}"; do
   echo "=================== $node"
-  # shellcheck disable=SC2016 # biến được khai triển trong VM
+  # shellcheck disable=SC2016 # variables expand inside the VM
   on "$node" '
     cloud-init status --long
     sudo tail -n 80 /var/log/cloud-init-output.log

@@ -21,7 +21,7 @@ env:
 
 jobs:
   check:
-    name: Kiểm tra nhanh
+    name: Quick checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -30,7 +30,8 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-      - run: shellcheck -x terraform/scripts/*.sh ansible/tests/*.sh .github/scripts/*.sh
+      - run: shellcheck -x init.sh tests/*.sh terraform/scripts/*.sh ansible/tests/*.sh .github/scripts/*.sh
+      - run: tests/init-test.sh
       - name: Terraform
         working-directory: terraform
         run: |
@@ -46,7 +47,7 @@ jobs:
           ansible/tests/run.sh
 
   cluster:
-    name: Dựng cụm thật và thử tự dựng lại node
+    name: Build a real cluster and rebuild dead nodes
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -57,8 +58,10 @@ jobs:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
       - run: pip install -q --break-system-packages "ansible-core==$ANSIBLE_CORE_VERSION"
+      - name: Free disk space for the VMs
+        run: sudo rm -rf /usr/local/lib/android
       - run: .github/scripts/render-seeds.sh
       - run: .github/scripts/test-cluster.sh
-      - name: Log của các VM
+      - name: VM logs
         if: failure()
         run: .github/scripts/collect-logs.sh

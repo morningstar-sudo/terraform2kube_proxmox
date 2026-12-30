@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Thay cho terraform khi CI chạy heal.yml: cùng giao diện lệnh, nhưng tạo lại VM QEMU
-# thay vì VM trên Proxmox.
+# Stands in for terraform when CI runs heal.yml: same command interface, but it recreates
+# a QEMU VM instead of a VM on Proxmox.
 set -euo pipefail
 # shellcheck source=.github/scripts/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

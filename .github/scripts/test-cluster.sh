@@ -1,30 +1,35 @@
 #!/usr/bin/env bash
-# Dựng cụm từ các seed trong build/ bằng VM QEMU, kiểm tra cụm, rồi phá node để thử heal.yml.
+# Builds a cluster from the seeds in build/ on QEMU VMs, checks it, then kills nodes to test heal.yml.
 set -euo pipefail
 # shellcheck source=.github/scripts/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-step() { echo; echo "=== [$((SECONDS / 60)) phút] $*"; }
+step() { echo; echo "=== [$((SECONDS / 60)) min] $*"; }
 
-step "Chuẩn bị runner"
+step "Prepare the runner"
 nproc; free -m; df -h /
 sudo apt-get update -q
 sudo apt-get install -yq qemu-system-x86 qemu-utils cloud-image-utils
 curl -fsSL https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img -o "$BUILD/noble.img"
+# The runner is small: merge identical memory pages of the VMs.
+echo 1 | sudo tee /sys/kernel/mm/ksm/run >/dev/null
+echo 2000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan >/dev/null
 sudo ip link add br0 type bridge
 sudo ip addr add 192.168.1.1/24 dev br0
 sudo ip link set br0 up
 sudo sysctl -qw net.ipv4.ip_forward=1
 sudo iptables -t nat -A POSTROUTING -s 192.168.1.0/24 ! -d 192.168.1.0/24 -j MASQUERADE
-# Docker trên runner đặt FORWARD thành DROP.
+# Docker sets the FORWARD policy to DROP on the runner.
 sudo iptables -I FORWARD -i br0 -j ACCEPT
 sudo iptables -I FORWARD -o br0 -j ACCEPT
 
-step "Dựng 3 control plane"
+step "Build 3 control planes"
 for node in k8s-cp-1 k8s-cp-2 k8s-cp-3; do create_vm $node; done
 for node in k8s-cp-1 k8s-cp-2 k8s-cp-3; do wait_bootstrapped $node; done
 
-step "Dựng worker"
+free -m; df -h /
+
+step "Build the worker"
 create_vm k8s-worker-1
 wait_bootstrapped k8s-worker-1
 
@@ -32,7 +37,7 @@ all_ready() { [[ $(on "$1" kubectl get nodes --no-headers | grep -cw Ready) == "
 holds_vip() { on "$1" ip -4 -o addr | grep -F " $VIP/" >/dev/null; }
 api_on_vip() { curl -skf -m 5 -o /dev/null "https://$VIP:6443/readyz"; }
 
-step "Mọi node Ready, IP đúng và không nhận nhầm VIP"
+step "All nodes are Ready, with their own IP and not the VIP"
 on k8s-cp-1 kubectl get nodes -o wide
 all_ready k8s-cp-1
 for node in "${NODES[@]}"; do
@@ -42,16 +47,16 @@ done
 on k8s-cp-1 kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
 on k8s-cp-1 kubectl -n kube-system rollout status deployment/coredns --timeout=300s
 
-step "Mạng pod, Service và DNS"
+step "Pod network, Service and DNS"
 on k8s-cp-1 kubectl create deployment web --image=registry.k8s.io/e2e-test-images/agnhost:2.53 -- /agnhost netexec --http-port=8080
 on k8s-cp-1 kubectl expose deployment web --port=80 --target-port=8080
 on k8s-cp-1 kubectl rollout status deployment/web --timeout=300s
 service_ip=$(on k8s-cp-1 "kubectl get service web -o jsonpath='{.spec.clusterIP}'")
-# Pod nằm trên worker, gọi từ cp-2 nên phải đi qua mạng Calico.
+# The pod runs on the worker, so a call from cp-2 must cross the Calico network.
 eventually 60 on k8s-cp-2 curl -fsS -m 5 "http://$service_ip/hostname"
 eventually 60 on k8s-cp-1 kubectl exec deployment/web -- /agnhost connect web.default.svc.cluster.local:80 --timeout=5s
 
-step "API server trên cp-1 hỏng: VIP chuyển đi, rồi quay về khi cp-1 sống lại"
+step "API server fails on cp-1: the VIP moves away, then returns when cp-1 recovers"
 eventually 30 holds_vip k8s-cp-1
 on k8s-cp-1 sudo mv /etc/kubernetes/manifests/kube-apiserver.yaml /root/
 eventually 120 holds_vip k8s-cp-2
@@ -61,10 +66,10 @@ on k8s-cp-1 sudo mv /root/kube-apiserver.yaml /etc/kubernetes/manifests/
 eventually 180 holds_vip k8s-cp-1
 eventually 60 api_on_vip
 
-# -w: "Ready" không khớp với "NotReady"
+# -w: "Ready" does not match "NotReady"
 not_ready() { on "$1" kubectl get node "$2" --no-headers | grep -w NotReady >/dev/null; }
 
-# Rút điện một node rồi để heal.yml dựng lại. Hỏi cụm qua một node khác.
+# Cuts the power of a node and lets heal.yml rebuild it. Queries the cluster through another node.
 heal_after_losing() {
   local lost=$1 via=$2 old_uid
   old_uid=$(on "$via" "kubectl get node $lost -o jsonpath='{.metadata.uid}'")
@@ -78,23 +83,23 @@ heal_after_losing() {
   [[ $(on "$via" "kubectl get node $lost -o jsonpath='{.metadata.uid}'") != "$old_uid" ]]
 }
 
-step "Mất worker: heal.yml dựng lại đúng node đó"
+step "Lose the worker: heal.yml rebuilds exactly that node"
 heal_after_losing k8s-worker-1 k8s-cp-1
 on k8s-cp-1 kubectl rollout status deployment/web --timeout=300s
 
-step "Mất cp-1: heal.yml dựng lại, cp-1 mới phải join vào cụm cũ"
+step "Lose cp-1: heal.yml rebuilds it, and the new cp-1 must join the old cluster"
 heal_after_losing k8s-cp-1 k8s-cp-2
 members=$(on k8s-cp-1 kubectl -n kube-system exec etcd-k8s-cp-1 -- etcdctl \
   --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/server.crt \
   --key /etc/kubernetes/pki/etcd/server.key member list)
 echo "$members"
 [[ $(grep -c ', started, ' <<<"$members") == 3 ]]
-# Dữ liệu cũ còn nguyên, nên đây vẫn là cụm cũ.
+# The old data is still there, so this is still the same cluster.
 on k8s-cp-1 kubectl get deployment web
 eventually 60 holds_vip k8s-cp-1
 
-step "Chạy lại heal.yml khi cụm khỏe: không thay đổi gì"
+step "Run heal.yml again on a healthy cluster: nothing changes"
 ansible-playbook "$ROOT/ansible/heal.yml" -e terraform_bin="$ROOT/.github/scripts/fake-terraform.sh" | tee "$BUILD/heal.log"
 grep -Eq 'localhost .*changed=0 .*failed=0' "$BUILD/heal.log"
 
-step "Đạt tất cả"
+step "All checks passed"

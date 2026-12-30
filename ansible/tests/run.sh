@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kiểm tra khi nào heal.yml dựng lại node và khi nào không, bằng lệnh giả. Không cần cụm thật.
+# Tests when heal.yml rebuilds a node and when it must not, using fake commands. No cluster needed.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +27,7 @@ elif args[0] == "plan":
 elif args[0] == "show":
     touched = json.load(open(state)) + [x for x in [os.environ["EXTRA_CHANGE"]] if x]
     changes = [{"address": a, "change": {"actions": ["delete", "create"]}} for a in touched]
-    changes.append({"address": "khac", "change": {"actions": ["no-op"]}})
+    changes.append({"address": "other", "change": {"actions": ["no-op"]}})
     print(json.dumps({"resource_changes": changes}))
 else:
     log(args[0])
@@ -41,11 +41,11 @@ case "$*" in
   "delete node"*) echo "delete $3" >>"$LOG" ;;
 esac
 STUB
-# shellcheck disable=SC2016 # $LOG được khai triển khi lệnh giả chạy
+# shellcheck disable=SC2016 # $LOG expands when the fake command runs
 printf '#!/usr/bin/env bash\necho upload-certs >>"$LOG"\n' >"$work/bin/kubeadm"
 chmod +x "$work"/bin/*
 
-# API server giả ở 127.0.0.1:6443
+# Fake API server on 127.0.0.1:6443
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
 python3 - "$work" <<'API' &
@@ -62,7 +62,7 @@ server.serve_forever()
 API
 api_pid=$!
 
-# nodes <node>=<phút NotReady|missing>... ; node không nhắc tới thì Ready
+# nodes <node>=<minutes NotReady|missing>... ; nodes not listed are Ready
 nodes() {
   python3 - "$@" >"$NODES" <<'PY'
 import json, sys
@@ -81,7 +81,7 @@ PY
 }
 
 failures=0
-# expect <mô tả> <ok|fail> <log mong đợi> [tham số ansible...]
+# expect <description> <ok|fail> <expected log> [ansible arguments...]
 expect() {
   local name=$1 want=$2 want_log=$3 got=ok; shift 3
   : >"$LOG"
@@ -91,7 +91,7 @@ expect() {
   if [[ $got == "$want" && $(paste -sd'|' "$LOG") == "$want_log" ]]; then
     echo "ok    $name"
   else
-    echo "FAIL  $name: exit=$got (cần $want), log=$(paste -sd'|' "$LOG") (cần $want_log)"
+    echo "FAIL  $name: exit=$got (want $want), log=$(paste -sd'|' "$LOG") (want $want_log)"
     tail -n 25 "$work/out"
     failures=$((failures + 1))
   fi
@@ -102,29 +102,29 @@ seed='proxmox_cloudinit_bootstrap'
 echo CERT_KEY=test >"$work/env"
 
 nodes
-expect "mọi node khỏe: không làm gì" ok ""
+expect "all nodes healthy: do nothing" ok ""
 nodes k8s-worker-2=2
-expect "worker vừa mất 2 phút: chờ thêm" ok ""
+expect "worker down for 2 minutes: keep waiting" ok ""
 nodes k8s-worker-2=10
-expect "worker hỏng: dựng lại đúng node đó" ok \
+expect "broken worker: rebuild exactly that node" ok \
   "plan ${vm}[\"k8s-worker-2\"] $seed.worker[\"k8s-worker-2\"]|delete k8s-worker-2|apply"
-expect "heal=false: chỉ báo lỗi" fail "" -e heal=false
-EXTRA_CHANGE="${vm}[\"k8s-cp-1\"]" expect "plan đụng node khác: dừng trước khi xóa" fail \
+expect "heal=false: only report" fail "" -e heal=false
+EXTRA_CHANGE="${vm}[\"k8s-cp-1\"]" expect "plan touches another node: stop before deleting anything" fail \
   "plan ${vm}[\"k8s-worker-2\"] $seed.worker[\"k8s-worker-2\"]"
 nodes k8s-worker-2=missing
-expect "worker không còn trong cụm: dựng lại" ok \
+expect "worker missing from the cluster: rebuild" ok \
   "plan ${vm}[\"k8s-worker-2\"] $seed.worker[\"k8s-worker-2\"]|delete k8s-worker-2|apply"
 nodes k8s-worker-1=10 k8s-worker-2=10
-expect "hai node hỏng: không tự sửa" fail ""
+expect "two broken nodes: do not repair" fail ""
 nodes k8s-worker-1=10 k8s-cp-2=1
-expect "một node hỏng, một node vừa mất: không tự sửa" fail ""
+expect "one broken node, one just went down: do not repair" fail ""
 nodes k8s-cp-1=10
-expect "control plane hỏng: gỡ etcd, đưa chứng chỉ rồi dựng lại" ok \
+expect "broken control plane: remove from etcd, upload certificates, rebuild" ok \
   "plan ${vm}[\"k8s-cp-1\"] $seed.control_plane[\"k8s-cp-1\"]|etcd remove id1|upload-certs|delete k8s-cp-1|apply" \
   -e bootstrap_env="$work/env"
 kill "$api_pid"; wait "$api_pid" 2>/dev/null || true
 nodes k8s-worker-2=10
-expect "không API server nào trả lời: không tự sửa" fail ""
+expect "no API server answers: do not repair" fail ""
 
-((failures == 0)) && echo "Tất cả đều đúng."
+((failures == 0)) && echo "All tests passed."
 exit "$((failures > 0))"
